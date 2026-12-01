@@ -57,8 +57,39 @@ Generate a secure token:
 openssl rand -hex 32
 ```
 
-The same token is used by `check-skvaider` (read from `config.auth.admin_tokens[0]`)
-and by API clients in the `Authorization: Bearer <token>` header.
+The same token is used by `check-skvaider` (read from
+`config.auth.admin_tokens[0]`), by `skvaider-ctl`, and by API clients in the
+`Authorization: Bearer <token>` header.
+
+## Backend placement and maintenance
+
+Backend placement follows Ceph's OSD flags: `up`/`down` is reachability and
+`in`/`out` is placement intent. Both are explicit flags; they are not derived
+from each other or from maintenance.
+
+`skvaider-ctl` changes them on a running proxy:
+
+```bash
+export SKVAIDER_PROXY_URL=https://skvaider.example.net
+export SKVAIDER_ADMIN_TOKEN=<admin token>
+
+skvaider-ctl status
+skvaider-ctl out http://backend-1:8000
+skvaider-ctl in  http://backend-1:8000
+skvaider-ctl down http://backend-1:8000
+skvaider-ctl up   http://backend-1:8000
+skvaider-ctl maintenance enter http://backend-1:8000 --wait 300 --reason reboot
+skvaider-ctl maintenance exit  http://backend-1:8000
+```
+
+Entering maintenance takes the backend `out` of placement (so its models are
+moved elsewhere) and waits for them to unload; exiting restores the previous
+`in` state unless an operator explicitly changed it during maintenance.
+Maintenance is independent of the `up`/`in` flags and only changes them.
+
+On the machine itself, `skvaider-maintenance enter --url <inference URL>` is
+the drain handshake used by the fc-agent maintenance hooks; `exit` withdraws
+it again. Both commands can also be run by hand.
 
 
 ## Embedding reference files

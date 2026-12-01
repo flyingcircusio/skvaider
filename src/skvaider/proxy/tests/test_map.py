@@ -3,62 +3,132 @@ import datetime
 from skvaider.proxy.map import DOWN_OUT_GRACE, BackendMap, In
 
 
+def test_flags_are_independent():
+    m = BackendMap()
+    assert m.up.state == "down"
+    assert m.in_.state == "in"
+    assert m.maintenance.state == "none"
+    assert not m.placement_eligible
+
+    m.up.mark("up")
+    assert m.is_up
+    assert m.is_in
+    assert m.placement_eligible
+
+
+def test_down_grace_keeps_placement_without_rewriting_in():
+    m = BackendMap()
+    m.up.mark("up")
+
+    m.up.mark("down")
+    # A flapping probe must not churn placements, and the in flag stays in.
+    assert m.is_in
+    assert m.placement_eligible
+
+    m.up.restore(
+        "down", datetime.datetime.now(datetime.UTC) - 2 * DOWN_OUT_GRACE
+    )
+    m.tick()
+    assert not m.placement_eligible
+    assert m.is_in
+
+    m.up.mark("up")
+    assert m.placement_eligible
+
+
+def test_down_grace_expiry_is_announced_once():
+    m = BackendMap()
+    m.up.mark("up")
+    m.up.mark("down")
+    m.up.restore(
+        "down", datetime.datetime.now(datetime.UTC) - 2 * DOWN_OUT_GRACE
+    )
+    calls: list[int] = []
+    m.subscribe(lambda: calls.append(1))
+
+    m.tick()
+    m.tick()
+    assert calls == [1]
+
+
 def test_maintenance_takes_the_backend_out_and_back_in():
     m = BackendMap()
     m.up.mark("up")
+    placements: list[In] = []
+    m.subscribe(lambda: placements.append(m.in_.state))
+
+    m.enter_maintenance()
+    assert not m.is_in
+    assert m.in_maintenance
+    assert m.maintenance.state == "requested"
+
+    m.maintenance.mark("draining")
+    m.maintenance.mark("drained")
+    assert not m.is_in
+
+    m.exit_maintenance()
     assert m.is_in
-
-    for phase in ("requested", "draining", "drained"):
-        m.maintenance.mark(phase)
-        assert not m.is_in
-        assert m.in_maintenance
-
-    m.maintenance.mark("none")
-    assert m.is_in
+    assert m.maintenance.state == "none"
+    assert placements[-1] == "in"
 
 
-def test_probe_failure_keeps_placement_until_the_grace_expires():
+def test_operator_out_during_maintenance_survives_exit():
     m = BackendMap()
     m.up.mark("up")
 
-    m.up.mark("down")
-    # A flapping probe must not churn placements.
-    assert m.is_in
+    m.enter_maintenance()
+    assert not m.is_in
 
-    m.up.restore(
-        "down", datetime.datetime.now(datetime.UTC) - 2 * DOWN_OUT_GRACE
-    )
-    m.tick()
+    # The operator explicitly keeps it out after maintenance.
+    m.set_in("out")
+    m.exit_maintenance()
     assert not m.is_in
 
 
-def test_probe_failure_announces_the_state_but_not_a_placement_change():
+def test_operator_maintenance_ignores_inference_observations():
     m = BackendMap()
     m.up.mark("up")
-    placements: list[In] = []
-    m.subscribe(lambda: placements.append(m.in_))
 
-    m.up.mark("down")
-    assert placements == ["in"]
+    m.enter_maintenance(operator=True)
+    assert m.maintenance_operator
+    assert not m.is_in
 
-    m.up.restore(
-        "down", datetime.datetime.now(datetime.UTC) - 2 * DOWN_OUT_GRACE
-    )
-    m.tick()
-    assert placements == ["in", "out"]
+    # A local inference restart must not put the host back in service.
+    m.observe_maintenance("none")
+    assert m.in_maintenance
+    assert not m.is_in
+
+    m.exit_maintenance(operator=True)
+    assert m.is_in
+    assert not m.maintenance_operator
 
 
-def test_maintenance_phases_do_not_move_the_placement():
+def test_inference_maintenance_lifecycle():
     m = BackendMap()
     m.up.mark("up")
-    placements: list[In] = []
-    m.subscribe(lambda: placements.append(m.in_))
 
-    m.maintenance.mark("requested")
-    m.maintenance.mark("draining")
-    m.maintenance.mark("drained")
+    m.observe_maintenance("requested")
+    assert m.in_maintenance
+    assert not m.is_in
 
-    assert placements == ["out", "out", "out"]
+    m.observe_maintenance("draining")
+    m.observe_maintenance("drained")
+    assert m.maintenance.state == "drained"
+    assert not m.is_in
+
+    m.observe_maintenance("none")
+    assert m.maintenance.state == "none"
+    assert m.is_in
+
+
+def test_set_in_is_explicit():
+    m = BackendMap()
+    m.up.mark("up")
+
+    m.set_in("out")
+    assert not m.is_in
+    m.set_in("in")
+    assert m.is_in
 
 
 def test_unchanged_marks_do_not_notify():
@@ -68,36 +138,29 @@ def test_unchanged_marks_do_not_notify():
     m.subscribe(lambda: calls.append(1))
 
     assert not m.up.mark("up")
+    assert not m.in_.mark("in")
     assert not m.maintenance.mark("none")
     assert calls == []
 
 
-def test_restore_is_silent_and_recomputes_placement():
+def test_restore_is_silent_and_roundtrips():
     m = BackendMap()
     m.up.mark("up")
-    calls: list[int] = []
-    m.subscribe(lambda: calls.append(1))
-
-    other = BackendMap()
-    other.up.mark("down")
-    other.maintenance.mark("drained")
-
-    m.restore(other.to_record())
-
-    assert calls == []
-    assert m.maintenance.state == "drained"
-    assert not m.is_in
-
-
-def test_record_roundtrip():
-    m = BackendMap()
-    m.up.mark("up")
+    m.enter_maintenance()
     m.maintenance.mark("draining")
 
     restored = BackendMap()
+    calls: list[int] = []
+    restored.subscribe(lambda: calls.append(1))
     restored.restore(m.to_record())
 
+    assert calls == []
     assert restored.up.state == "up"
+    assert restored.in_.state == "out"
     assert restored.maintenance.state == "draining"
     assert restored.up.last_change == m.up.last_change
     assert not restored.is_in
+
+    m.exit_maintenance()
+    restored.restore(m.to_record())
+    assert restored.is_in

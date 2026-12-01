@@ -247,7 +247,7 @@ class Pool:
             placement.BackendSlot(
                 id=b.url,
                 capacity={r: p["total"] for r, p in b.memory.items()},
-                map_in=b.map.in_,
+                map_in="in" if b.map.placement_eligible else "out",
             )
             for b in self.backends
         ]
@@ -276,7 +276,7 @@ class Pool:
         serving until a replacement runs elsewhere: maintenance may reduce
         redundancy below the configured instance count, but not to zero.
         """
-        if backend.map.is_in:
+        if backend.map.placement_eligible:
             return set()
         return {
             model_id

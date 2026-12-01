@@ -2,7 +2,7 @@
 
 Called by the fc-agent maintenance hooks: ``enter`` asks the server to move
 its models away and waits for the drain; if it times out, it exits with
-``EXIT_TEMPFAIL`` so the agent postpones the maintenance. ``leave`` withdraws
+``EXIT_TEMPFAIL`` so the agent postpones the maintenance. ``exit`` withdraws
 the request once the machine is back.
 """
 
@@ -27,7 +27,7 @@ MAINTENANCE_PATH = "/manager/maintenance"
 DEFAULT_WAIT_SECONDS = 300.0
 DEFAULT_POLL_INTERVAL = 2.0
 DEFAULT_REQUEST_TIMEOUT = 10.0
-LEAVE_TIMEOUT = 30.0
+EXIT_TIMEOUT = 30.0
 
 
 def maintenance_url(base_url: str) -> str:
@@ -111,7 +111,7 @@ def enter(client: MaintenanceClient) -> int:
     return EXIT_TEMPFAIL
 
 
-def leave(client: MaintenanceClient) -> int:
+def exit_maintenance(client: MaintenanceClient) -> int:
     try:
         response = httpx.delete(client.url, timeout=client.request_timeout)
         response.raise_for_status()
@@ -122,14 +122,14 @@ def leave(client: MaintenanceClient) -> int:
         log(f"could not leave maintenance mode ({e})")
         return EXIT_FAILURE
 
-    deadline = time.monotonic() + LEAVE_TIMEOUT
+    deadline = time.monotonic() + EXIT_TIMEOUT
     while time.monotonic() < deadline:
         if client.phase() == "none":
             log("left maintenance mode, models may be placed here again")
             return EXIT_OK
         time.sleep(1.0)
 
-    log(f"server is still in maintenance mode after {LEAVE_TIMEOUT:g}s")
+    log(f"server is still in maintenance mode after {EXIT_TIMEOUT:g}s")
     return EXIT_FAILURE
 
 
@@ -169,10 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="reason recorded by the inference server",
     )
 
-    leave_parser = subparsers.add_parser(
-        "leave", help="leave maintenance mode again"
+    exit_parser = subparsers.add_parser(
+        "exit", help="leave maintenance mode again"
     )
-    leave_parser.add_argument(
+    exit_parser.add_argument(
         "--url",
         required=True,
         help="base URL of the inference server, e.g. http://127.0.0.1:8000",
@@ -190,7 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.action == "enter":
         return enter(client)
-    return leave(client)
+    return exit_maintenance(client)
 
 
 if __name__ == "__main__":

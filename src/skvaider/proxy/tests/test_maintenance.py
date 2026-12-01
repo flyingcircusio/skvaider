@@ -85,7 +85,7 @@ async def test_maintenance_takes_backend_out_of_map_and_waits_for_replacement(
     pool = make_pool([backend1, backend2], task_managers)
     pool.last_map = {backend1.url: {"m1"}, backend2.url: set()}
 
-    backend1.map.maintenance.mark("requested")
+    backend1.map.enter_maintenance()
     await settle(pool)
 
     assert not backend1.map.is_in
@@ -110,7 +110,7 @@ async def test_drain_keeps_last_running_instance(
     pool = make_pool([backend], task_managers)
     pool.last_map = {backend.url: {"m1"}}
 
-    backend.map.maintenance.mark("requested")
+    backend.map.enter_maintenance()
     await settle(pool)
 
     # Placement no longer wants the model here...
@@ -159,9 +159,9 @@ async def test_leaving_maintenance_puts_backend_back_in(
     pool = make_pool([backend], task_managers)
     pool.last_map = {backend.url: set()}
 
-    backend.map.maintenance.mark("requested")
+    backend.map.enter_maintenance()
     assert not backend.map.is_in
 
-    backend.map.maintenance.mark("none")
+    backend.map.exit_maintenance()
     assert backend.map.is_in
     assert backend.map.maintenance.state == "none"

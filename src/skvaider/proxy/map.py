@@ -1,4 +1,22 @@
-"""Placement membership of a backend in the proxy's model map."""
+"""Placement membership of a backend in the proxy's model map.
+
+The flags follow Ceph's OSD flags:
+
+* ``up``/``down`` is runtime reachability. The health probe owns this flag
+  and repeatedly overwrites it.
+* ``in``/``out`` is placement intent. It is never derived from ``up`` or
+  from the maintenance phase; it changes only through explicit commands
+  (admin API/CLI) and the maintenance workflow.
+* ``maintenance`` is the drain state reported by the inference server, or a
+  maintenance requested by an operator. It lives outside the ``in``/``up``
+  mechanism: entering maintenance explicitly takes the backend ``out`` and
+  leaving restores ``in`` if maintenance was what took it out.
+
+A backend that is ``in`` but ``down`` keeps its placement intent and stays
+placed for ``DOWN_OUT_GRACE`` (Ceph's ``mon_osd_down_out_interval``). After
+that, placement policy stops using it without rewriting the ``in`` flag, so
+a recovered backend is eligible again without operator intervention.
+"""
 
 from __future__ import annotations
 
@@ -24,16 +42,20 @@ class MapRecord(BaseModel):
 
     up: Up
     up_last_change: datetime.datetime
+    in_: In
+    in_last_change: datetime.datetime
     maintenance: MaintenancePhase
     maintenance_last_change: datetime.datetime
+    maintenance_operator: bool = False
+    in_before_maintenance: In | None = None
 
 
 class Flag[T]:
     """A typed state value that remembers when it changed.
 
     Subscribers are notified synchronously on every real transition, so they
-    must not block and must not mark another flag: derivation belongs to the
-    owner of the flag, not to its observers.
+    must not block and must not mark another flag: flag owners decide changes,
+    observers only react.
     """
 
     def __init__(self, state: T) -> None:
@@ -68,64 +90,36 @@ class Flag[T]:
 
 
 class BackendMap:
-    """Placement membership of a backend: ``up``/``down`` and ``in``/``out``.
+    """Placement flags of a backend: ``up``, ``in``, and ``maintenance``.
 
-    Inputs are the probe result (``up``) and the maintenance phase the server
-    reports; ``in_`` is derived from both. The valid states:
+    Placement uses ``placement_eligible``: ``in`` and either ``up`` or within
+    the down grace period. The maintenance phase does not enter that
+    computation; it only changes ``in`` on enter/exit.
 
-        state             up     maintenance        in_   notes
-        ----------------  -----  -----------------  ----  -----------------
-        up                up     none               in    normal
-        up-maintenance    up     requested,         out   keeps serving the
-                                 draining, drained        models it has
-        down-grace        down   none, within       in    probe flapping,
-                                 grace                    still placed
-        down              down   none, past grace   out   gone, replaced
-        down-maintenance  down   requested,         out
-                                 draining, drained
-
-    Transitions (``in_`` flips are the ones that change placement):
-
-        from                  to                  trigger
-        --------------------  ------------------  -------------------------
-        down-grace, down      up                  probe succeeds (-> in)
-        up, down-grace        up-maintenance      phase != "none" (-> out)
-        down                  down-maintenance    phase != "none" (-)
-        up-maintenance        up                  phase "none" (-> in)
-        down-maintenance      down-grace, down    phase "none" (-> in / -)
-        up                    down-grace          probe fails (-)
-        up-maintenance        down-maintenance    probe fails (-)
-        down-grace            down                grace expires, tick (-> out)
-
-    A phase change inside an active maintenance (requested -> draining ->
-    drained) does not move ``in_``. Time enters only through the grace
-    period, which ``tick()`` evaluates: the ``up``/``maintenance``
-    subscribers call it, and the monitor calls it once per cycle to catch
-    the clock-driven transition.
-
-    Subscribers fire on every real state change; the proxy persists the map
-    and recomputes placements there.
+    ``observe_maintenance`` applies the drain state reported by the inference
+    server. While an operator owns maintenance (``enter_maintenance(...,
+    operator=True)``), those observations are ignored until an operator exits,
+    so a local server restart cannot silently take a host back into service.
     """
 
     up: Flag[Up]
+    in_: Flag[In]
     maintenance: Flag[MaintenancePhase]
 
     def __init__(self) -> None:
         self.up = Flag[Up]("down")
+        # A backend that has never reported up must not be placed even though
+        # the down grace period has only just started.
+        self.up.last_change -= DOWN_OUT_GRACE + datetime.timedelta(seconds=1)
+        self.in_ = Flag[In]("in")
         self.maintenance = Flag[MaintenancePhase]("none")
-        self._reported: In = self.in_
+        self._maintenance_operator = False
+        self._in_before_maintenance: In | None = None
+        self._suspend_notifications = 0
+        self._placement_eligible = self.placement_eligible
         self._subscribers: list[Callable[[], None]] = []
-        self.up.subscribe(lambda _: self._input_changed())
-        self.maintenance.subscribe(lambda _: self._input_changed())
-
-    @property
-    def in_(self) -> In:
-        """Placement eligibility; computed, never stored."""
-        if self.maintenance.state != "none":
-            return "out"
-        if self.up.state == "up" or self.up.age <= DOWN_OUT_GRACE:
-            return "in"
-        return "out"
+        for flag in (self.up, self.in_, self.maintenance):
+            flag.subscribe(lambda _: self._changed())
 
     @property
     def is_up(self) -> bool:
@@ -133,17 +127,90 @@ class BackendMap:
 
     @property
     def is_in(self) -> bool:
-        return self.in_ == "in"
+        return self.in_.state == "in"
 
     @property
     def in_maintenance(self) -> bool:
         return self.maintenance.state != "none"
 
-    def tick(self) -> None:
-        """Recompute; announces the grace expiry, harmless otherwise."""
-        if self.in_ == self._reported:
+    @property
+    def maintenance_operator(self) -> bool:
+        return self._maintenance_operator
+
+    @property
+    def placement_eligible(self) -> bool:
+        """Whether the placement policy may put models on this backend.
+
+        This is policy, not a flag: ``in`` stays ``in`` while the backend is
+        down, exactly like a Ceph OSD stays ``in`` until marked ``out``.
+        """
+        if not self.is_in:
+            return False
+        return self.is_up or self.up.age <= DOWN_OUT_GRACE
+
+    def set_in(self, state: In) -> None:
+        """Set placement intent explicitly; an operator decision wins."""
+        if self.in_maintenance:
+            # Do not undo this when maintenance ends.
+            self._in_before_maintenance = None
+        self.in_.mark(state)
+
+    def observe_maintenance(self, phase: MaintenancePhase) -> None:
+        """Apply the maintenance phase reported by the inference server."""
+        if self._maintenance_operator:
+            log.debug(
+                "ignoring inference maintenance state, operator owns it",
+                phase=phase,
+            )
             return
-        self._reported = self.in_
+        if phase == self.maintenance.state:
+            return
+        if phase == "none":
+            self.exit_maintenance()
+        elif self.maintenance.state == "none":
+            self.enter_maintenance(phase)
+        else:
+            self.maintenance.mark(phase)
+
+    def enter_maintenance(
+        self, phase: MaintenancePhase = "requested", *, operator: bool = False
+    ) -> None:
+        """Enter maintenance and take the backend out of placement."""
+        if operator:
+            self._maintenance_operator = True
+        if phase == "none":
+            raise ValueError("maintenance phase must not be 'none'")
+        self._suspend_notifications += 1
+        try:
+            if not self.in_maintenance and self.in_.state == "in":
+                self._in_before_maintenance = "in"
+                self.in_.mark("out")
+            self.maintenance.mark(phase)
+        finally:
+            self._suspend_notifications -= 1
+        self._changed()
+
+    def exit_maintenance(self, *, operator: bool = False) -> None:
+        """Leave maintenance and restore the pre-maintenance ``in`` state."""
+        if operator:
+            self._maintenance_operator = False
+        self._suspend_notifications += 1
+        try:
+            if self.in_maintenance:
+                self.maintenance.mark("none")
+            if self._in_before_maintenance == "in":
+                self.in_.mark("in")
+            self._in_before_maintenance = None
+        finally:
+            self._suspend_notifications -= 1
+        self._changed()
+
+    def tick(self) -> None:
+        """Announce the end of the down grace period; harmless otherwise."""
+        eligible = self.placement_eligible
+        if eligible == self._placement_eligible:
+            return
+        self._placement_eligible = eligible
         self._notify()
 
     def subscribe(self, subscriber: Callable[[], None]) -> None:
@@ -152,21 +219,30 @@ class BackendMap:
     def restore(self, record: MapRecord) -> None:
         """Load persisted state without announcing transitions."""
         self.up.restore(record.up, record.up_last_change)
+        self.in_.restore(record.in_, record.in_last_change)
         self.maintenance.restore(
             record.maintenance, record.maintenance_last_change
         )
-        self._reported = self.in_
+        self._maintenance_operator = record.maintenance_operator
+        self._in_before_maintenance = record.in_before_maintenance
+        self._placement_eligible = self.placement_eligible
 
     def to_record(self) -> MapRecord:
         return MapRecord(
             up=self.up.state,
             up_last_change=self.up.last_change,
+            in_=self.in_.state,
+            in_last_change=self.in_.last_change,
             maintenance=self.maintenance.state,
             maintenance_last_change=self.maintenance.last_change,
+            maintenance_operator=self._maintenance_operator,
+            in_before_maintenance=self._in_before_maintenance,
         )
 
-    def _input_changed(self) -> None:
-        self._reported = self.in_
+    def _changed(self) -> None:
+        if self._suspend_notifications:
+            return
+        self._placement_eligible = self.placement_eligible
         self._notify()
 
     def _notify(self) -> None:

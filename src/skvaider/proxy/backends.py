@@ -63,8 +63,8 @@ class Backend(ABC):
 
     memory: dict[str, dict[str, int]]
 
-    # Up/down and in/out live in BackendMap: the probe result and the
-    # maintenance phase are its inputs, placement eligibility is derived.
+    # Up/down, in/out and maintenance live in BackendMap. The probe owns
+    # up/down; in/out changes only through explicit commands and maintenance.
     map: BackendMap
 
     def __init__(self, url: str):
@@ -278,7 +278,7 @@ class SkvaiderBackend(Backend):
     async def poll_maintenance(self) -> None:
         """Poll maintenance state even while busy; health checks are skipped during in-flight requests."""
         status = await self.backend_api(MaintenanceStatusRequest())
-        self.map.maintenance.mark(status.phase)
+        self.map.observe_maintenance(status.phase)
 
     async def monitor_health_and_update_models(self) -> None:
         self.log.debug("starting monitor")
@@ -341,7 +341,7 @@ class SkvaiderBackend(Backend):
         self.memory = health.usage
         await self.pool.save_state()
         self.current_serial = health.current_serial
-        self.map.maintenance.mark(health.maintenance)
+        self.map.observe_maintenance(health.maintenance)
 
         from .models import AIModel
 

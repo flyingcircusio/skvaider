@@ -179,21 +179,21 @@ def test_enter_without_inference_server_continues():
     assert main(["enter", "--url", f"http://127.0.0.1:{port}"]) == EXIT_OK
 
 
-def test_leave_clears_maintenance(server: Server):
-    assert main(["leave", "--url", server.base_url]) == EXIT_OK
+def test_exit_clears_maintenance(server: Server):
+    assert main(["exit", "--url", server.base_url]) == EXIT_OK
     assert server.state.deletes == 1
 
 
-def test_leave_fails_on_api_error(server: Server):
+def test_exit_fails_on_api_error(server: Server):
     server.state.mode = "delete500"
-    assert main(["leave", "--url", server.base_url]) == EXIT_FAILURE
+    assert main(["exit", "--url", server.base_url]) == EXIT_FAILURE
 
 
-def test_leave_without_inference_server_succeeds():
+def test_exit_without_inference_server_succeeds():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    assert main(["leave", "--url", f"http://127.0.0.1:{port}"]) == EXIT_OK
+    assert main(["exit", "--url", f"http://127.0.0.1:{port}"]) == EXIT_OK
 
 
 def test_usage_error():
