@@ -38,8 +38,10 @@ dependencies = [
 check-skvaider = "skvaider.check:main"
 check-skvaider-config = "skvaider.cli:check_skvaider_config"
 check-skvaider-inference-config = "skvaider.cli:check_inference_config"
+skvaider-ctl = "skvaider.ctl:main"
 skvaider-generate-embedding-reference = "skvaider.generate_embedding_reference:main"
 skvaider-inference = "skvaider.inference:main"
+skvaider-maintenance = "skvaider.maintenance_cli:main"
 skvaider-proxy = "skvaider:main"
 skvaider-replay-request = "skvaider.replay:main"
 # keep-sorted end

@@ -8,9 +8,10 @@ from typing import Any, Concatenate, ParamSpec, Protocol, TypeVar
 import structlog
 
 from skvaider.inference.model import Model
-from skvaider.manifest import Serial
+from skvaider.manifest import MaintenanceStatus, Serial
 from skvaider.utils import TaskManager
 
+from .maintenance import Maintenance
 from .resources import (
     MemoryMonitor,
     NvidiaMemoryMonitor,
@@ -86,6 +87,7 @@ class Manager:
 
     manifest_serial: Serial
     _manifest: set[str]
+    _in_placement: bool
     manifest_changed: asyncio.Event
 
     def __init__(self, models_dir: Path, log_dir: Path):
@@ -95,8 +97,11 @@ class Manager:
         self.models = {}
         self.model_lock = asyncio.Lock()
         self._manifest = set()
+        self._in_placement = True
         self.manifest_serial = Serial.floor()
         self.manifest_changed = asyncio.Event()
+
+        self.maintenance = Maintenance()
 
         self.monitors = {"ram": RAMMonitor(self)}
         # if shutil.which("rocm-smi"):
@@ -121,6 +126,26 @@ class Manager:
     def list_models(self) -> list[Model]:
         return list(self.models.values())
 
+    def maintenance_status(self) -> MaintenanceStatus:
+        return self.maintenance.status(
+            manifest=self._manifest,
+            in_placement=self._in_placement,
+            models=self.models.values(),
+        )
+
+    def request_maintenance(
+        self, reason: str | None = None
+    ) -> MaintenanceStatus:
+        """Ask the proxy to move our models away; we keep serving until the proxy removes us from the placement map."""
+        self.maintenance.request(reason)
+        log.warning("maintenance requested", reason=reason)
+        return self.maintenance_status()
+
+    def leave_maintenance(self) -> MaintenanceStatus:
+        self.maintenance.leave()
+        log.info("maintenance request withdrawn")
+        return self.maintenance_status()
+
     @property
     def manifest(self) -> set[str]:
         return self._manifest
@@ -132,7 +157,12 @@ class Manager:
         }
         self.manifest_changed.set()
 
-    def update_manifest(self, model_ids: set[str], serial: Serial) -> None:
+    def update_manifest(
+        self,
+        model_ids: set[str],
+        serial: Serial,
+        in_placement: bool = True,
+    ) -> None:
         if serial < self.manifest_serial:
             log.info(
                 "ignoring manifest with stale serial",
@@ -148,6 +178,7 @@ class Manager:
             )
             return
         self.manifest_serial = serial
+        self._in_placement = in_placement
         self.manifest = model_ids
 
     async def apply_manifest(self) -> None:
