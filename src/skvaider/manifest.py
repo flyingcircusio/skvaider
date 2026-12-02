@@ -7,7 +7,7 @@ from pydantic_core import core_schema
 
 from skvaider.utils import RequestMethod, RequestModel, ResponseModel
 
-type MaintenancePhase = Literal["none", "requested", "draining", "drained"]
+type MaintenancePhase = Literal["none", "requested", "out"]
 
 
 class MaintenanceEnterRequest(BaseModel):
@@ -24,7 +24,7 @@ class MaintenanceStatus(ResponseModel):
     reason: str | None = None
     # Models the proxy still asks us to run.
     manifest: list[str]
-    # Models that are not fully stopped and thus block the drain.
+    # Models that are still running on the server.
     pending_models: list[str]
 
 
@@ -150,6 +150,9 @@ class ManifestRequest(RequestModel[ManifestResponse]):
 
     models: set[str]
     serial: Serial
+    # Whether the proxy still places models here. Set to false once the proxy
+    # has moved this backend out of the map; the models may keep running.
+    in_placement: bool = True
 
     @field_validator("models", mode="after")
     @classmethod

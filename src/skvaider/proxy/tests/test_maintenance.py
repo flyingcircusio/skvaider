@@ -88,17 +88,26 @@ async def test_maintenance_takes_backend_out_of_map_and_waits_for_replacement(
     backend1.map.enter_maintenance()
     await settle(pool)
 
-    assert not backend1.map.is_in
+    # Maintenance stops new placements, but the backend stays in for the
+    # models it still serves until the new map has been achieved.
+    assert backend1.map.is_in
+    assert not backend1.map.placement_eligible
     assert pool.last_map == {backend1.url: set(), backend2.url: {"m1"}}
     # The replacement was asked to load...
     assert manifest_requests(backend2) == [{"m1"}]
     # ...but the old backend keeps serving until it runs.
     assert manifest_requests(backend1) == []
 
-    # The replacement finished loading and the old backend gets emptied.
+    # The replacement finished loading: the backend goes out, but its models
+    # keep running for an opportunistic return.
     replacement.is_loaded = True
     await backend1.update_manifest()
-    assert manifest_requests(backend1) == [set()]
+    assert manifest_requests(backend1) == [{"m1"}]
+    assert not backend1.map.is_in
+    assert backend1.models["m1"].is_loaded
+    request = backend1.api.call_args.args[0]
+    assert isinstance(request, ManifestRequest)
+    assert not request.in_placement
 
 
 async def test_drain_keeps_last_running_instance(
@@ -113,8 +122,9 @@ async def test_drain_keeps_last_running_instance(
     backend.map.enter_maintenance()
     await settle(pool)
 
-    # Placement no longer wants the model here...
-    assert not backend.map.is_in
+    # Placement no longer wants new models here...
+    assert backend.map.is_in
+    assert not backend.map.placement_eligible
     assert pool.last_map == {backend.url: set()}
     # ...but the last instance keeps serving until it runs elsewhere.
     assert model.is_loaded
@@ -143,7 +153,9 @@ async def test_maintenance_is_polled_while_requests_are_in_flight(
     await backend1._monitor_health_and_update_models()  # pyright: ignore[reportPrivateUsage]
 
     # The health check was skipped, but the maintenance request was seen.
-    assert not backend1.map.is_in
+    assert backend1.map.in_maintenance
+    assert backend1.map.is_in
+    assert not backend1.map.placement_eligible
     requests = [call.args[0] for call in backend1.api.call_args_list]
     assert [type(request).__name__ for request in requests] == [
         "MaintenanceStatusRequest"
@@ -160,6 +172,9 @@ async def test_leaving_maintenance_puts_backend_back_in(
     pool.last_map = {backend.url: set()}
 
     backend.map.enter_maintenance()
+    assert backend.map.is_in
+
+    backend.map.mark_out_for_maintenance()
     assert not backend.map.is_in
 
     backend.map.exit_maintenance()

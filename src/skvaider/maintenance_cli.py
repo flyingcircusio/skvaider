@@ -1,9 +1,10 @@
 """Client for the maintenance mode of an inference server.
 
-Called by the fc-agent maintenance hooks: ``enter`` asks the server to move
-its models away and waits for the drain; if it times out, it exits with
-``EXIT_TEMPFAIL`` so the agent postpones the maintenance. ``exit`` withdraws
-the request once the machine is back.
+Called by the fc-agent maintenance hooks: ``enter`` asks the server to set
+the maintenance flag and waits until the proxy has moved the machine out of
+the placement map; if it times out, it exits with ``EXIT_TEMPFAIL`` so the
+agent postpones the maintenance. ``exit`` withdraws the request once the
+machine is back.
 """
 
 import argparse
@@ -89,13 +90,15 @@ def enter(client: MaintenanceClient) -> int:
 
     log(
         "requested maintenance mode, waiting up to "
-        f"{client.wait:g}s for models to move away"
+        f"{client.wait:g}s to be moved out of the map"
     )
     deadline = time.monotonic() + client.wait
     while time.monotonic() < deadline:
         phase = client.phase()
-        if phase == "drained":
-            log("no models left on this machine, maintenance may continue")
+        if phase == "out":
+            log(
+                "proxy moved this machine out of the map, maintenance may continue"
+            )
             return EXIT_OK
         if phase == "none":
             log("maintenance request was lost by a restart, requesting again")
@@ -103,7 +106,7 @@ def enter(client: MaintenanceClient) -> int:
                 client.request().raise_for_status()
             except httpx.HTTPError:
                 pass
-        elif phase not in ("requested", "draining", None):
+        elif phase not in ("requested", None):
             log(f"unexpected maintenance phase {phase!r}, waiting")
         time.sleep(client.poll_interval)
 
@@ -144,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="action", required=True)
 
     enter_parser = subparsers.add_parser(
-        "enter", help="request maintenance mode and wait for the drain"
+        "enter", help="request maintenance and wait until moved out"
     )
     enter_parser.add_argument(
         "--url",
@@ -155,7 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--wait",
         type=float,
         default=DEFAULT_WAIT_SECONDS,
-        help="seconds to wait for the models to move away",
+        help="seconds to wait until the proxy moves us out",
     )
     enter_parser.add_argument(
         "--poll-interval",

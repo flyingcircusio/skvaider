@@ -83,7 +83,7 @@ async def update_manifest(
     manager = services.get(Manager)
     unknown = body.models - manager.models.keys()
     models = body.models - unknown
-    manager.update_manifest(models, body.serial)
+    manager.update_manifest(models, body.serial, body.in_placement)
     if unknown:
         log.warning(
             "manifest accepted with errors: unknown models",
@@ -111,7 +111,7 @@ async def enter_maintenance(
     body: MaintenanceEnterRequest,
     services: svcs.fastapi.DepContainer,
 ) -> MaintenanceStatus:
-    """Ask the proxy to move our models away; safe to stop once the phase is ``drained``."""
+    """Ask the proxy to move our models away; safe to stop once the phase is ``out``."""
     return services.get(Manager).request_maintenance(body.reason)
 
 

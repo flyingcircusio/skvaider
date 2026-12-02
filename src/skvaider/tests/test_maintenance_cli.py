@@ -63,15 +63,13 @@ class Server:
         self.state.gets += 1
         mode = self.state.mode
         if mode == "normal":
-            phase = ["requested", "draining", "drained"][
-                min(self.state.gets - 1, 2)
-            ]
+            phase = ["requested", "out"][min(self.state.gets - 1, 1)]
         elif mode == "stuck":
             phase = "requested"
         elif mode == "lose":
-            phase = "none" if self.state.posts < 2 else "drained"
+            phase = "none" if self.state.posts < 2 else "out"
         elif mode == "delete500":
-            phase = "drained"
+            phase = "out"
         else:
             phase = "none"
         return 200, {
@@ -149,7 +147,7 @@ def test_maintenance_url_is_built_once():
     )
 
 
-def test_enter_waits_for_drained(server: Server):
+def test_enter_waits_until_out(server: Server):
     assert enter(server) == EXIT_OK
     assert server.state.posts == 1
     assert server.state.last_reason.startswith("fc-agent maintenance on ")

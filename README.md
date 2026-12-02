@@ -82,13 +82,18 @@ skvaider-ctl maintenance enter http://backend-1:8000 --wait 300 --reason reboot
 skvaider-ctl maintenance exit  http://backend-1:8000
 ```
 
-Entering maintenance takes the backend `out` of placement (so its models are
-moved elsewhere) and waits for them to unload; exiting restores the previous
-`in` state unless an operator explicitly changed it during maintenance.
+Entering maintenance sets the maintenance flag. The proxy immediately stops
+placing new models there, redistributes the map, and only marks the backend
+`out` once every model it still runs has a loaded replacement elsewhere (or
+is no longer configured). The models themselves keep running on the backend,
+so exiting maintenance can put it back into service without reloading.
+`enter` waits until the backend is `out`; exiting restores the previous `in`
+state unless an operator explicitly changed it during maintenance.
 Maintenance is independent of the `up`/`in` flags and only changes them.
 
 On the machine itself, `skvaider-maintenance enter --url <inference URL>` is
-the drain handshake used by the fc-agent maintenance hooks; `exit` withdraws
+the handshake used by the fc-agent maintenance hooks: it sets the maintenance
+flag and waits until the proxy reports the backend as `out`. `exit` withdraws
 it again. Both commands can also be run by hand.
 
 

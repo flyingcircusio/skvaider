@@ -68,7 +68,7 @@ def request(client: httpx.Client, method: str, path: str, **kwargs: Any) -> Any:
     return response.json()
 
 
-def wait_for_drain(
+def wait_until_out(
     client: httpx.Client, backend: str, wait: float, poll_interval: float
 ) -> bool:
     deadline = time.monotonic() + wait
@@ -78,12 +78,12 @@ def wait_for_drain(
         if status is None:
             print(f"unknown backend {backend!r}", file=sys.stderr)
             return False
-        if not status["loaded_models"]:
-            print(f"{backend} is drained")
+        if status["in"] == "out":
+            print(f"{backend} is out of the map")
             return True
-        print(f"{backend} still runs: {', '.join(status['loaded_models'])}")
+        print(f"{backend} is still in the map, waiting for replacements")
         time.sleep(poll_interval)
-    print(f"{backend} is still draining after {wait:g}s", file=sys.stderr)
+    print(f"{backend} is still in the map after {wait:g}s", file=sys.stderr)
     return False
 
 
@@ -132,13 +132,13 @@ def build_parser() -> argparse.ArgumentParser:
                 "--wait",
                 type=float,
                 default=DEFAULT_MAINTENANCE_WAIT,
-                help="seconds to wait for the backend to drain (0: do not wait)",
+                help="seconds to wait until the backend is out (0: do not wait)",
             )
             maintenance_parser.add_argument(
                 "--poll-interval",
                 type=float,
                 default=DEFAULT_POLL_INTERVAL,
-                help="seconds between drain polls",
+                help="seconds between polls",
             )
             maintenance_parser.add_argument(
                 "--reason", default=None, help="reason recorded in the log"
@@ -187,10 +187,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 and args.maintenance_command == "enter"
                 and args.wait > 0
             ):
-                drained = wait_for_drain(
+                out = wait_until_out(
                     http, args.backend, args.wait, args.poll_interval
                 )
-                return EXIT_OK if drained else EXIT_FAILURE
+                return EXIT_OK if out else EXIT_FAILURE
             return EXIT_OK
     except httpx.HTTPStatusError as e:
         print(

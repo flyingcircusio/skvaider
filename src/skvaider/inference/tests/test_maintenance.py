@@ -22,7 +22,6 @@ from skvaider.inference.maintenance import Maintenance
 from skvaider.inference.manager import Manager
 from skvaider.inference.model import Model
 from skvaider.inference.routers.manager import require_local
-from skvaider.manifest import Serial
 
 
 def fake_model(model_id: str, process_status: str) -> Model:
@@ -66,27 +65,24 @@ def test_local_guard_rejects_remote_clients():
 def test_maintenance_phase_lifecycle():
     maintenance = Maintenance()
     models: list[Model] = [fake_model("gemma", "running")]
-    serial = Serial(generation="00000-00001")
 
-    assert maintenance.phase(set(), serial, models) == "none"
+    assert maintenance.phase(in_placement=True) == "none"
 
     maintenance.request("reboot")
-    # Without any contact from the proxy we cannot know whether our models
-    # were moved away, so a fresh server must not claim it is drained.
-    assert maintenance.phase(set(), Serial.floor(), models) == "requested"
-    # The proxy still asks us to run the model: it has not reacted yet.
-    assert maintenance.phase({"gemma"}, serial, models) == "requested"
+    # Without the proxy moving us out we are still placed: a fresh server
+    # must not claim it is safe to stop.
+    assert maintenance.phase(in_placement=True) == "requested"
 
-    # The proxy removed us from its placement map; the model still runs until
-    # the in-flight requests are done.
-    status = maintenance.status(set(), serial, models)
-    assert status.phase == "draining"
+    # The proxy removed us from its map. The model may keep running for an
+    # opportunistic return after maintenance.
+    status = maintenance.status({"gemma"}, in_placement=False, models=models)
+    assert status.phase == "out"
     assert status.pending_models == ["gemma"]
-    assert status.manifest == []
+    assert status.manifest == ["gemma"]
 
     models[0].process_status = "stopped"
-    status = maintenance.status(set(), serial, models)
-    assert status.phase == "drained"
+    status = maintenance.status({"gemma"}, in_placement=False, models=models)
+    assert status.phase == "out"
     assert status.pending_models == []
 
 

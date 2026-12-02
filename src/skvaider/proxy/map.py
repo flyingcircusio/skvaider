@@ -141,7 +141,7 @@ class BackendMap:
         This is policy, not a flag: ``in`` stays ``in`` while the backend is
         down, exactly like a Ceph OSD stays ``in`` until marked ``out``.
         """
-        if not self.is_in:
+        if not self.is_in or self.in_maintenance:
             return False
         return self.is_up or self.up.age <= DOWN_OUT_GRACE
 
@@ -172,20 +172,24 @@ class BackendMap:
     def enter_maintenance(
         self, phase: MaintenancePhase = "requested", *, operator: bool = False
     ) -> None:
-        """Enter maintenance and take the backend out of placement."""
+        """Set the maintenance flag; placement stops using the backend.
+
+        The backend stays ``in`` until the redistributed map has been achieved;
+        ``mark_out_for_maintenance`` then takes it out.
+        """
         if operator:
             self._maintenance_operator = True
         if phase == "none":
             raise ValueError("maintenance phase must not be 'none'")
-        self._suspend_notifications += 1
-        try:
-            if not self.in_maintenance and self.in_.state == "in":
-                self._in_before_maintenance = "in"
-                self.in_.mark("out")
-            self.maintenance.mark(phase)
-        finally:
-            self._suspend_notifications -= 1
-        self._changed()
+        self.maintenance.mark(phase)
+
+    def mark_out_for_maintenance(self) -> None:
+        """Take a maintenance backend out once its models run elsewhere."""
+        if not self.in_maintenance or self.in_.state != "in":
+            return
+        self._in_before_maintenance = "in"
+        self.in_.mark("out")
+        self.maintenance.mark("out")
 
     def exit_maintenance(self, *, operator: bool = False) -> None:
         """Leave maintenance and restore the pre-maintenance ``in`` state."""

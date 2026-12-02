@@ -284,6 +284,7 @@ class Pool:
             if model_id not in keep
             and model.is_loaded
             and model_id in self.model_configs
+            and self.model_configs[model_id].instances > 0
             and not self._running_elsewhere(backend, model_id)
         }
 

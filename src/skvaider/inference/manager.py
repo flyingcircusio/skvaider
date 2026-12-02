@@ -87,6 +87,7 @@ class Manager:
 
     manifest_serial: Serial
     _manifest: set[str]
+    _in_placement: bool
     manifest_changed: asyncio.Event
 
     def __init__(self, models_dir: Path, log_dir: Path):
@@ -96,6 +97,7 @@ class Manager:
         self.models = {}
         self.model_lock = asyncio.Lock()
         self._manifest = set()
+        self._in_placement = True
         self.manifest_serial = Serial.floor()
         self.manifest_changed = asyncio.Event()
 
@@ -127,7 +129,7 @@ class Manager:
     def maintenance_status(self) -> MaintenanceStatus:
         return self.maintenance.status(
             manifest=self._manifest,
-            manifest_serial=self.manifest_serial,
+            in_placement=self._in_placement,
             models=self.models.values(),
         )
 
@@ -155,7 +157,12 @@ class Manager:
         }
         self.manifest_changed.set()
 
-    def update_manifest(self, model_ids: set[str], serial: Serial) -> None:
+    def update_manifest(
+        self,
+        model_ids: set[str],
+        serial: Serial,
+        in_placement: bool = True,
+    ) -> None:
         if serial < self.manifest_serial:
             log.info(
                 "ignoring manifest with stale serial",
@@ -171,6 +178,7 @@ class Manager:
             )
             return
         self.manifest_serial = serial
+        self._in_placement = in_placement
         self.manifest = model_ids
 
     async def apply_manifest(self) -> None:

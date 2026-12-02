@@ -257,23 +257,45 @@ class SkvaiderBackend(Backend):
             # to avoid superfluously unloading models that we might
             # need in a second.
             return
-        model_ids = self.pool.last_map[self.url]
         serial = self.pool.map_serial
-        pending = self.pool.not_yet_replaceable(self, model_ids)
-        if pending:
-            # Keep serving the last instance of a model until a replacement
-            # runs somewhere else.
-            self.log.info(
-                "deferring manifest until replacements run",
-                models=sorted(pending),
-            )
-            return
+        if self.map.in_maintenance and self.map.is_in:
+            # Placement already stopped using us; keep the models running
+            # until every one of them runs on another backend.
+            pending = self.pool.not_yet_replaceable(self, set())
+            if pending:
+                self.log.info(
+                    "deferring maintenance until replacements run",
+                    models=sorted(pending),
+                )
+                return
+            self.map.mark_out_for_maintenance()
+            model_ids = {
+                model.id for model in self.models.values() if model.is_loaded
+            }
+        else:
+            model_ids = self.pool.last_map[self.url]
+            pending = self.pool.not_yet_replaceable(self, model_ids)
+            if pending:
+                # Keep serving the last instance of a model until a
+                # replacement runs somewhere else.
+                self.log.info(
+                    "deferring manifest until replacements run",
+                    models=sorted(pending),
+                )
+                return
         self.log.info(
             "backend has stale manifest, reconciling",
             backend_serial=str(self.current_serial),
             pool_serial=str(self.pool.map_serial),
+            in_placement=self.map.is_in,
         )
-        await self.backend_api(ManifestRequest(models=model_ids, serial=serial))
+        await self.backend_api(
+            ManifestRequest(
+                models=model_ids,
+                serial=serial,
+                in_placement=self.map.is_in,
+            )
+        )
 
     async def poll_maintenance(self) -> None:
         """Poll maintenance state even while busy; health checks are skipped during in-flight requests."""

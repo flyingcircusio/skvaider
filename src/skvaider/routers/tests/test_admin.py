@@ -106,7 +106,8 @@ async def test_operator_maintenance_uses_in_and_ignores_inference():
                 json={"backend": "http://backend-1", "reason": "reboot"},
             )
             assert response.status_code == 200
-            assert response.json()["in"] == "out"
+            assert response.json()["in"] == "in"
+            assert not response.json()["placement_eligible"]
             assert response.json()["maintenance"] == "requested"
             assert response.json()["maintenance_operator"]
 

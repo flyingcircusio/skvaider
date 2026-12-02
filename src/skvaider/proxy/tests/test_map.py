@@ -59,12 +59,12 @@ def test_maintenance_takes_the_backend_out_and_back_in():
     m.subscribe(lambda: placements.append(m.in_.state))
 
     m.enter_maintenance()
-    assert not m.is_in
+    assert m.is_in
+    assert not m.placement_eligible
     assert m.in_maintenance
     assert m.maintenance.state == "requested"
 
-    m.maintenance.mark("draining")
-    m.maintenance.mark("drained")
+    m.mark_out_for_maintenance()
     assert not m.is_in
 
     m.exit_maintenance()
@@ -78,6 +78,7 @@ def test_operator_out_during_maintenance_survives_exit():
     m.up.mark("up")
 
     m.enter_maintenance()
+    m.mark_out_for_maintenance()
     assert not m.is_in
 
     # The operator explicitly keeps it out after maintenance.
@@ -92,12 +93,13 @@ def test_operator_maintenance_ignores_inference_observations():
 
     m.enter_maintenance(operator=True)
     assert m.maintenance_operator
-    assert not m.is_in
+    assert m.is_in
+    assert not m.placement_eligible
 
     # A local inference restart must not put the host back in service.
     m.observe_maintenance("none")
     assert m.in_maintenance
-    assert not m.is_in
+    assert m.is_in
 
     m.exit_maintenance(operator=True)
     assert m.is_in
@@ -110,11 +112,12 @@ def test_inference_maintenance_lifecycle():
 
     m.observe_maintenance("requested")
     assert m.in_maintenance
-    assert not m.is_in
+    assert m.is_in
+    assert not m.placement_eligible
 
-    m.observe_maintenance("draining")
-    m.observe_maintenance("drained")
-    assert m.maintenance.state == "drained"
+    m.mark_out_for_maintenance()
+    m.observe_maintenance("out")
+    assert m.maintenance.state == "out"
     assert not m.is_in
 
     m.observe_maintenance("none")
@@ -148,7 +151,8 @@ def test_restore_is_silent_and_roundtrips():
     m = BackendMap()
     m.up.mark("up")
     m.enter_maintenance()
-    m.maintenance.mark("draining")
+    m.mark_out_for_maintenance()
+    m.maintenance.mark("out")
 
     restored = BackendMap()
     calls: list[int] = []
@@ -158,7 +162,7 @@ def test_restore_is_silent_and_roundtrips():
     assert calls == []
     assert restored.up.state == "up"
     assert restored.in_.state == "out"
-    assert restored.maintenance.state == "draining"
+    assert restored.maintenance.state == "out"
     assert restored.up.last_change == m.up.last_change
     assert not restored.is_in
 
