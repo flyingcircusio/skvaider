@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiofiles
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from skvaider import utils
 from skvaider.config import ModelInstanceConfig
@@ -180,11 +180,11 @@ class Pool:
             state = ClusterState.model_validate_json(
                 self.state_file.read_text()
             )
-        except ValueError:
-            # The state file belongs to an incompatible proxy version.
-            log.warning(
-                "ignoring unreadable cluster state", path=str(self.state_file)
+        except ValidationError:
+            log.exception(
+                "Failed loading cluster state, starting with fresh cluster state."
             )
+            self.state_file.rename(self.state_file.with_suffix(".bak"))
             return
         for backend in self.backends:
             record = state.backends.get(backend.url)

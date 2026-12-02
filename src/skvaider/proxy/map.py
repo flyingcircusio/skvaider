@@ -108,9 +108,6 @@ class BackendMap:
 
     def __init__(self) -> None:
         self.up = Flag[Up]("down")
-        # A backend that has never reported up must not be placed even though
-        # the down grace period has only just started.
-        self.up.last_change -= DOWN_OUT_GRACE + datetime.timedelta(seconds=1)
         self.in_ = Flag[In]("in")
         self.maintenance = Flag[MaintenancePhase]("none")
         self._maintenance_operator = False

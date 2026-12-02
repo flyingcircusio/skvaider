@@ -54,7 +54,7 @@ async def test_list_backends():
                     "maintenance": "none",
                     "maintenance_operator": False,
                     "maintenance_since": None,
-                    "placement_eligible": False,
+                    "placement_eligible": True,
                     "loaded_models": [],
                 }
             ]
@@ -71,7 +71,7 @@ async def test_in_out_up_down():
             )
             assert response.status_code == 200
             assert response.json()["in"] == "in"
-            assert not response.json()["placement_eligible"]
+            assert response.json()["placement_eligible"]
 
             response = client.post(
                 "/admin/backends/up", json={"backend": "http://backend-1"}

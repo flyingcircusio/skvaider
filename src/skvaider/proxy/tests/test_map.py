@@ -8,7 +8,8 @@ def test_flags_are_independent():
     assert m.up.state == "down"
     assert m.in_.state == "in"
     assert m.maintenance.state == "none"
-    assert not m.placement_eligible
+    # A fresh backend is inside the down grace, like a Ceph OSD marked down.
+    assert m.placement_eligible
 
     m.up.mark("up")
     assert m.is_up
